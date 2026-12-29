@@ -318,13 +318,17 @@
 		// 譜面の見分け（ノートの数・長さ・時刻の和）。保存した補正を、違う譜面に当てないため。
 		// 時刻は、最初のノートからの差で見る。本体は、遊ぶ人の Adjustment（整数の分）を全部のノートのフレームに足すので、
 		// そのままの時刻で見分けると、Adjustment を変えただけで「違う譜面」になり、保存した値が出なくなる
-		let sum = 0;
+		// 和だけだと、時刻を少し変えた譜面が同じ値になることがあるので、並びごと混ぜる
+		let h1 = 5381;
+		let h2 = 52711;
 		let sumAbs = 0;
 		times.forEach((t, i) => {
-			sum = (sum + Math.round((t - first) * 10) * ((i % 97) + 1)) % 1000000007;
+			const d = Math.round((t - first) * 10);
+			h1 = (Math.imul(h1, 33) ^ d) | 0;
+			h2 = (Math.imul(h2, 65599) + d) | 0;
 			sumAbs = (sumAbs + Math.round(t * 10) * ((i % 97) + 1)) % 1000000007;
 		});
-		const sig = `r${times.length}-${Math.round(last - first)}-${sum}`;
+		const sig = `n${times.length}-${Math.round(last - first)}-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
 		// 1.0.0 の見分け（そのままの時刻）。1.0.0 で保存した値を読むためだけに使う
 		const sigAbs = `${times.length}-${Math.round(first)}-${Math.round(last)}-${sumAbs}`;
 		return { scoreId, keyNum, lanes, rings, times, count, first, last, title, sig, sigAbs };
@@ -836,7 +840,7 @@
 	/** 推定の控え（譜面の見分けごと。小節の頭は同時押しの数で決めるので、時刻が同じでも数が違えば別に控える） */
 	const estCache = new Map();
 	const estimateCached = _chart => {
-		const key = `${_chart.sigAbs}#${_chart.times.map(t => _chart.count.get(t) ?? 1).join(`,`)}`;
+		const key = _chart.times.map(t => `${t}:${_chart.count.get(t) ?? 1}`).join(`,`);
 		if (!estCache.has(key)) {
 			estCache.set(key, estimate(_chart));
 		}
@@ -1939,6 +1943,10 @@
 		ui.root.remove();
 		ui.root = null;
 		ui.panel = null;
+		// 前のものを残すと、次に開いたのがノートの無い譜面のとき、キー操作が古い画面に働いて例外になる
+		ui.scroller = null;
+		ui.canvas = null;
+		ui.segs = [];
 		window.removeEventListener(`keydown`, ui.onKey, true);
 		window.removeEventListener(`keyup`, ui.onKeyUp, true);
 		window.removeEventListener(`resize`, ui.onResize);
