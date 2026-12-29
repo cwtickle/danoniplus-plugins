@@ -106,7 +106,6 @@
 	const TAG = `[page-style]`;
 	/** 中央に置く間、html に付ける class と、ずらす量の変数 */
 	const CENTER_CLASS = `danoni-page-style-center`;
-	const SHIFT_VAR = `--danoni-page-style-shift`;
 	const STYLE_ID = `danoniPageStyleCss`;
 	const DIM_ID = `danoniPageStyleDim`;
 	/** プレイ画面を position: fixed で置き直す表示（本体の全画面表示・ダンおに＋の「タップでプレイ」の縦横いっぱい）。この間はそちらに任せる */
@@ -124,18 +123,27 @@
 	const isFull = () => FULL_CLASSES.some(c => root.classList.contains(c));
 	const isOn = _key => def.values.enabled === true && def.values[_key] === true;
 
-	/** css（中央に置く規則・全画面の間は幕を隠す規則）を、まだ無ければ入れる */
+	/** いま効かせている、ずらす量（px） */
+	let shift = 0;
+	/**
+	 * css（中央に置く規則・全画面の間は幕を隠す規則）を入れる。まだ無いか、中身が変わったときだけ書く。
+	 * ずらす量は、html のスタイル変数（--*）に置かない。本体は読み込みのときに html の変数を全部控え、
+	 * 画面が変わるたびに書き戻すので、控えたあとに位置が変わると、古い位置に戻されてしまう
+	 */
 	const ensureStyle = () => {
-		if (document.getElementById(STYLE_ID) !== null) {
-			return;
-		}
-		const st = document.createElement(`style`);
-		st.id = STYLE_ID;
 		const notFull = FULL_CLASSES.map(c => `:not(.${c})`).join(``);
-		st.textContent =
-			`html.${CENTER_CLASS}${notFull} #canvas-frame { left: var(${SHIFT_VAR}, 0px) !important; }\n` +
+		const css =
+			`html.${CENTER_CLASS}${notFull} #canvas-frame { left: ${shift}px !important; }\n` +
 			`${FULL_CLASSES.map(c => `html.${c} #${DIM_ID}`).join(`, `)} { display: none !important; }\n`;
-		(document.head ?? root).appendChild(st);
+		let st = document.getElementById(STYLE_ID);
+		if (st === null) {
+			st = document.createElement(`style`);
+			st.id = STYLE_ID;
+			(document.head ?? root).appendChild(st);
+		}
+		if (st.textContent !== css) {
+			st.textContent = css;
+		}
 	};
 
 	/* ---------------- ページの下の余白 ---------------- */
@@ -165,8 +173,6 @@
 
 	/* ---------------- プレイ画面を中央に ---------------- */
 
-	/** いま効かせている、ずらす量（px） */
-	let shift = 0;
 	/** 自分で送った resize の間（自分の受け口では何もしない） */
 	let ownResize = false;
 
@@ -202,11 +208,7 @@
 			return false;
 		}
 		shift = _px;
-		if (_px === 0) {
-			root.style.removeProperty(SHIFT_VAR);
-		} else {
-			root.style.setProperty(SHIFT_VAR, `${_px}px`);
-		}
+		ensureStyle();
 		return true;
 	};
 
@@ -406,6 +408,14 @@
 			pendingFull = false;
 			if (full) {
 				update();
+				// 測ったあと、同じフレームの中で本体が幅を戻すと、大きさの変化としては届かない（前に届いた大きさと同じため）。
+				// フレームが済んでから幅を見比べて、違っていれば測り直す
+				const width = frameEl()?.offsetWidth;
+				setTimeout(() => {
+					if (frameEl()?.offsetWidth !== width) {
+						schedule(true);
+					}
+				}, 0);
 				return;
 			}
 			try {
@@ -464,7 +474,8 @@
 	PLAY_HOOKS.forEach(n => hook(n, true));
 	OUT_HOOKS.forEach(n => hook(n, false));
 
-	onValues = update;
+	// 設定が一度にいくつも変わると、その数だけ呼ばれる。次の描画の前に、まとめて 1 回にする
+	onValues = () => schedule(true);
 	observeFrame();
 	// 余白は、いますぐ（測らないので、本体の途中でもよい）。中央と幕は、本体の処理が済んでから
 	try {
