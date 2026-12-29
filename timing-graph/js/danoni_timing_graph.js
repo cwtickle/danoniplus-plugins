@@ -448,6 +448,10 @@
                 if (gaugeOpen()) {
                     document.getElementById(`btnGaugeTransition`)?.click();
                 }
+                // 密度のグラフの前の版（danoni_judgdist.js）は合図を受け取らないので、そのボタンで閉じる
+                if (document.getElementById(`judgDistWindow`)?.style.visibility === `visible`) {
+                    document.getElementById(`btnJudgDist`)?.click();
+                }
                 document.dispatchEvent(new CustomEvent(PANEL_EVENT, { detail: { id: WIN_ID } }));
             }
         } catch {
