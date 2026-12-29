@@ -257,8 +257,9 @@
     /**
      * ペンが画面に触れているか。浮かせたままサイドボタンを押しても「押した」合図は来るし、押したまま浮かせると「離した」合図は来ない。
      * 触れている印は、ペン先（1）か消しゴム（32）のボタン。機種によってはサイドボタンの印だけになるので、筆圧も見る
+     * （筆圧の無いペンは、浮かせていても、ボタンを押すとちょうど 0.5 と届く決まり。その値は数えない）
      */
-    const penTouches = _ev => (_ev.buttons & (1 | 32)) !== 0 || (_ev.buttons !== 0 && _ev.pressure > 0);
+    const penTouches = _ev => (_ev.buttons & (1 | 32)) !== 0 || (_ev.buttons !== 0 && _ev.pressure > 0 && _ev.pressure !== 0.5);
     const wantsPointer = _ev => _ev.pointerType === `touch` || (_ev.pointerType === `pen` && penTouches(_ev))
         || (_ev.pointerType === `mouse` && def.values.mouse === true && _ev.button === 0);
 
