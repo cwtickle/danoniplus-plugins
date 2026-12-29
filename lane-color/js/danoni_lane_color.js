@@ -369,12 +369,19 @@
 		if (byLayer.size === 0) {
 			return;
 		}
-		const allXs = [...new Set(stepX.filter(Number.isFinite))].sort((a, b) => a - b);
 		const pitchOf = _xs => {
 			const diffs = _xs.slice(1).map((x, i) => x - _xs[i]).filter(d => d > 1);
 			return diffs.length > 0 ? Math.min(...diffs) : null;
 		};
-		const fallbackPitch = pitchOf(allXs) ?? (Number(g_keyObj.blank) || C_ARW_WIDTH + 5);
+		// 1 レーンだけの段は、本体のレーンの間隔（キーの設定 × LaneSpread）を使う。
+		// 上下の段を合わせて測ると、半レーンのずれを間隔と取り違えて、幅が半分になる
+		let spread = 1;
+		try {
+			spread = typeof getLaneSpreadRate === `function` ? Number(getLaneSpreadRate(keyCtrlPtn(), g_headerObj.playingWidth)) || 1 : 1;
+		} catch {
+			spread = 1;
+		}
+		const fallbackPitch = (Number(g_keyObj.blank) || C_ARW_WIDTH + 5) * spread;
 		const pitchByRow = new Map([...xsByRow].map(([row, xs]) =>
 			[row, pitchOf([...new Set(xs)].sort((a, b) => a - b)) ?? fallbackPitch]));
 
@@ -461,7 +468,10 @@
 		}
 	});
 	// プレイ画面を出たら、追いかけるのをやめる（部品は本体が画面ごと消す）
-	if (Array.isArray(g_customJsObj.result)) {
-		g_customJsObj.result.push(stopWatching);
-	}
+	// 途中でタイトルへ戻るときは、リザルトを通らない
+	[`result`, `title`].forEach(name => {
+		if (Array.isArray(g_customJsObj[name])) {
+			g_customJsObj[name].push(stopWatching);
+		}
+	});
 })();
