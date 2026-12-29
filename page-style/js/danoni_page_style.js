@@ -185,18 +185,21 @@
 	};
 
 	/**
-	 * html の class を、変わるときだけ付け外す。
+	 * html の class を、変わるときだけ付け外す（変えたら true）。
 	 * classList.add / remove は、値が変わらなくても属性を書き直すので、class の監視が動いて測り直しが毎フレーム続いてしまう
 	 */
 	const setCenterClass = _on => {
-		if (root.classList.contains(CENTER_CLASS) !== _on) {
-			root.classList.toggle(CENTER_CLASS, _on);
+		if (root.classList.contains(CENTER_CLASS) === _on) {
+			return false;
 		}
+		root.classList.toggle(CENTER_CLASS, _on);
+		return true;
 	};
 
+	/** ずらす量を変える（変えたら true） */
 	const setShift = _px => {
 		if (_px === shift) {
-			return;
+			return false;
 		}
 		shift = _px;
 		if (_px === 0) {
@@ -204,7 +207,26 @@
 		} else {
 			root.style.setProperty(SHIFT_VAR, `${_px}px`);
 		}
-		announce();
+		return true;
+	};
+
+	/**
+	 * 中央に置く・やめる（_px: ずらす量。null なら、いまの量のまま）。どちらかが変わったら、まとめて 1 回知らせる。
+	 * ずらす量が 0 のままでも、作品ページの css が left を決めていると、class の付け外しだけでプレイ画面が動く
+	 */
+	const applyCenter = (_on, _px) => {
+		const classChanged = setCenterClass(_on);
+		const shiftChanged = _px !== null && setShift(_px);
+		if (classChanged || shiftChanged) {
+			announce();
+		}
+	};
+
+	/** 要素の中の 1px が、画面の何 px か（transform などで拡大・縮小されていなければ 1） */
+	const scaleOf = _el => {
+		const w = _el !== null ? _el.offsetWidth : 0;
+		const k = w > 0 ? _el.getBoundingClientRect().width / w : 1;
+		return !Number.isFinite(k) || k < 0.05 || Math.abs(k - 1) < 0.002 ? 1 : k;
 	};
 
 	/** 中央に置くために、いまの場所からずらす量を測る（いまは測れない＝null・動かさない＝undefined） */
@@ -220,12 +242,7 @@
 		}
 		// プレイ画面を包む要素が拡大・縮小されている（body に transform: scale など）と、left の 1px は画面の 1px ではない。
 		// 画面で測った量を、その倍率で割って left に直す（割らないと、中央からずれ、測り直すたびに少しずつ動く）
-		const parent = _frame.parentElement;
-		const pw = parent !== null ? parent.offsetWidth : 0;
-		let k = pw > 0 ? parent.getBoundingClientRect().width / pw : 1;
-		if (!Number.isFinite(k) || k < 0.05 || Math.abs(k - 1) < 0.002) {
-			k = 1;
-		}
+		const k = scaleOf(_frame.parentElement);
 		// left でずらす前の場所（いまの left を引く。作品ページの css が left を決めていても、ここで打ち消す）
 		const curLeft = parseFloat(cs.left);
 		const natural = r.left - (Number.isFinite(curLeft) ? curLeft : 0) * k;
@@ -239,10 +256,11 @@
 			if (getComputedStyle(p).overflowX === `visible`) {
 				continue;
 			}
-			const pr = p.getBoundingClientRect();
-			const inner = pr.left + p.clientLeft;
+			// clientLeft・clientWidth は拡大・縮小の前の値なので、画面での長さに直してから比べる
+			const pk = scaleOf(p);
+			const inner = p.getBoundingClientRect().left + p.clientLeft * pk;
 			lo = Math.max(lo, inner - natural);
-			hi = Math.min(hi, inner + p.clientWidth - r.width - natural);
+			hi = Math.min(hi, inner + p.clientWidth * pk - r.width - natural);
 		}
 		if (lo > hi) {
 			return 0;
@@ -254,8 +272,7 @@
 	const updateCenter = () => {
 		const frame = frameEl();
 		if (!isOn(`center`) || frame === null) {
-			setCenterClass(false);
-			setShift(0);
+			applyCenter(false, 0);
 			return;
 		}
 		// 全画面の間は、プレイ画面の場所を測れない（戻ったら測り直す）
@@ -264,14 +281,10 @@
 		}
 		const next = measureShift(frame);
 		if (next === undefined) {
-			setCenterClass(false);
-			setShift(0);
+			applyCenter(false, 0);
 			return;
 		}
-		setCenterClass(true);
-		if (next !== null) {
-			setShift(next);
-		}
+		applyCenter(true, next);
 	};
 
 	/* ---------------- プレイ画面の外を暗くする ---------------- */
@@ -318,12 +331,22 @@
 		dimEl.style.top = `${y}px`;
 		dimEl.style.width = `${r.width}px`;
 		dimEl.style.height = `${r.height}px`;
-		// それでも fixed の基準が画面でないとき（html に transform などがあるとき）は、置いてから測って、ずれた分だけ戻す
+		// それでも fixed の基準が画面でないとき（html に transform などがあるとき）は、置いてから測って、ずれた分だけ戻す。
+		// html が拡大・縮小されていると、幕の 1px も画面の 1px ではないので、大きさと戻す量をその倍率で割る
 		// （全画面の間は幕を隠しているので測れない＝そのまま。戻ったら置き直す）
 		const d = dimEl.getBoundingClientRect();
-		if (d.width > 0 && (Math.abs(d.left - x) > 0.5 || Math.abs(d.top - y) > 0.5)) {
-			dimEl.style.left = `${2 * x - d.left}px`;
-			dimEl.style.top = `${2 * y - d.top}px`;
+		if (d.width <= 0 || d.height <= 0) {
+			return;
+		}
+		const kx = d.width / r.width;
+		const ky = d.height / r.height;
+		if (Math.abs(d.width - r.width) > 0.5 || Math.abs(d.height - r.height) > 0.5) {
+			dimEl.style.width = `${r.width / kx}px`;
+			dimEl.style.height = `${r.height / ky}px`;
+		}
+		if (Math.abs(d.left - x) > 0.5 || Math.abs(d.top - y) > 0.5) {
+			dimEl.style.left = `${x + (x - d.left) / kx}px`;
+			dimEl.style.top = `${y + (y - d.top) / ky}px`;
 		}
 	};
 
