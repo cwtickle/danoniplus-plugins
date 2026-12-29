@@ -214,18 +214,34 @@
 
 	/* ---------------- レーン ---------------- */
 
+	/** フリーズの色の並び（本体の frzColor の中の順） */
+	const FRZ_COLORS = [`Normal`, `NormalBar`, `Hit`, `HitBar`];
+
 	const keyCtrlPtn = () => `${g_keyObj.currentKey}_${g_keyObj.currentPtn}`;
 
 	/**
 	 * レーン j の色の番号（0 から）
-	 * Camoufrage の Color で矢印の色が入れ替わっているときは、見えている矢印の色の番号に合わせる
+	 * Camoufrage の Color で矢印の色が入れ替わっているときは、見えている矢印の色の番号に合わせる。
+	 * 本体は、どう入れ替えたかを外に出さないが、矢印・影・フリーズの色を同じ並びで入れ替えるので、その組で見分ける
+	 * （矢印の色だけだと、同じ矢印色の番号が 2 つあるときに取り違える）。組まで同じ番号が残ったら、自分の番号を使う
 	 */
 	const colorIdxOf = (_j, _colors) => {
 		const base = Number(_colors?.[_j] ?? 0) || 0;
 		try {
 			if (String(g_stateObj.camoufrage ?? ``).includes(`Color`)) {
-				const k = (g_headerObj.setColor ?? []).indexOf(g_workObj.arrowColors?.[_j]);
-				return k >= 0 ? k : base;
+				const w = g_workObj;
+				const h = g_headerObj;
+				let list = [...new Set((_colors ?? []).map(c => Number(c) || 0))].sort((a, b) => a - b)
+					.filter(k => h.setColor?.[k] === w.arrowColors?.[_j]);
+				[
+					k => (h.setShadowColor?.[k] || ``) === (w.arrowShadowColors?.[_j] || ``),
+					...FRZ_COLORS.map((name, i) => k => (h.frzColor?.[k]?.[i] || ``) === (w[`frz${name}Colors`]?.[_j] || ``)),
+				].forEach(match => {
+					const rest = list.filter(match);
+					// 1 つも合わないもの（その色を持たない本体など）は、見分けに使わない
+					list = rest.length > 0 ? rest : list;
+				});
+				return list.length === 0 || list.includes(base) ? base : list[0];
 			}
 		} catch {
 			// Camoufrage の無い本体
