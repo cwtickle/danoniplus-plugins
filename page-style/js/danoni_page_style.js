@@ -316,8 +316,21 @@
 	};
 
 	/** 幕の場所をプレイ画面に合わせる（幕を出しているときだけ） */
+	/** 幕の濃さ（0〜1）と、消え始めてから見えなくなるまでの期限（performance.now） */
+	let dimLevel = 0;
+	let dimLeaveUntil = 0;
+	/** 幕が見えているか（薄れて消えるまでの間も含む） */
+	const dimSeen = () => dimEl !== null && dimEl.isConnected
+		&& (dimEl.style.visibility === `visible` || performance.now() < dimLeaveUntil);
+	/**
+	 * 影の広がりは画面の長いほうの 2 倍（幕は fixed なので、いつも画面を覆える）。
+	 * html が縮小されていると影も一緒に縮むので、その倍率で割る
+	 */
+	const paintDim = _k => {
+		dimEl.style.boxShadow = `0 0 0 ${_k > 0 && _k < 0.999 ? Math.ceil(200 / _k) : 200}vmax rgba(0,0,0,${dimLevel})`;
+	};
 	const placeDim = () => {
-		if (dimEl === null || !dimEl.isConnected || dimEl.style.visibility !== `visible`) {
+		if (!dimSeen()) {
 			return;
 		}
 		const frame = frameEl();
@@ -345,6 +358,7 @@
 		if (Math.abs(d.width - r.width) > 0.5 || Math.abs(d.height - r.height) > 0.5) {
 			dimEl.style.width = `${r.width / kx}px`;
 			dimEl.style.height = `${r.height / ky}px`;
+			paintDim(Math.min(kx, ky));
 		}
 		if (Math.abs(d.left - x) > 0.5 || Math.abs(d.top - y) > 0.5) {
 			dimEl.style.left = `${x + (x - d.left) / kx}px`;
@@ -358,6 +372,9 @@
 			if (dimEl !== null) {
 				// 消えるまでの間も、穴をプレイ画面に合わせておく（消えるのと同時にプレイ画面が動くことがある）
 				placeDim();
+				if (dimEl.style.visibility === `visible`) {
+					dimLeaveUntil = performance.now() + FADE * 1000 + 50;
+				}
 				dimEl.style.transition = `opacity ${FADE}s,visibility 0s linear ${FADE}s`;
 				dimEl.style.opacity = `0`;
 				dimEl.style.visibility = `hidden`;
@@ -367,9 +384,8 @@
 		if (dimEl === null || !dimEl.isConnected) {
 			dimEl = makeDim();
 		}
-		const level = Math.min(100, Math.max(0, Number(def.values.dimLevel) || 0)) / 100;
-		// 影の広がりは画面の長いほうの 2 倍（幕は fixed なので、いつも画面を覆える）
-		dimEl.style.boxShadow = `0 0 0 200vmax rgba(0,0,0,${level})`;
+		dimLevel = Math.min(100, Math.max(0, Number(def.values.dimLevel) || 0)) / 100;
+		paintDim(1);
 		dimEl.style.transition = `opacity ${FADE}s`;
 		dimEl.style.visibility = `visible`;
 		placeDim();
@@ -433,7 +449,7 @@
 		}
 	});
 	window.addEventListener(`scroll`, () => {
-		if (dimEl !== null && dimEl.style.visibility === `visible`) {
+		if (dimSeen()) {
 			schedule(false);
 		}
 	}, { passive: true, capture: true });
