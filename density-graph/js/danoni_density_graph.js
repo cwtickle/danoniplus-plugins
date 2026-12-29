@@ -157,7 +157,7 @@
         /** main フックのあと、最初のフレームで区間を決める（作品のカスタムjsが main で譜面を変えても拾えるように） */
         needInit: false,
         start: 0, span: 0, notes: null, judges: null, prev: null,
-        /** レーンごとのフリーズ [始点, 終点]（判定のフレーム）と、まだ判定していない先頭の番号 */
+        /** レーンごとのフリーズ { s: 始点, e: 終点, done: 判定が済んだ, hit: 取ったときのずれ（取っていなければ null） }（判定のフレーム）と、まだ過ぎていない先頭の番号 */
         frz: [], head: [],
         /** レーンごとの、ノーツの判定のフレーム（判定を、どのノーツのものか確かめるのに使う） */
         laneFrames: [],
@@ -189,11 +189,11 @@
             const frz = (g_scoreObj?.frzData ?? []).map(lane => {
                 const pairs = [];
                 for (let i = 0; i + 1 < (lane ?? []).length; i += 2) {
-                    pairs.push([lane[i] - adj, lane[i + 1] - adj]);
+                    pairs.push({ s: lane[i] - adj, e: lane[i + 1] - adj, done: false, hit: null });
                 }
-                return pairs.sort((a, b) => a[0] - b[0]);
+                return pairs.sort((a, b) => a.s - b.s);
             });
-            frz.forEach((pairs, j) => pairs.forEach(([s]) => {
+            frz.forEach((pairs, j) => pairs.forEach(({ s }) => {
                 frames.push(s);
                 (laneFrames[j] ??= new Set()).add(s);
             }));
@@ -242,44 +242,88 @@
         }
     };
 
+    /** フリーズの始点を取れる幅（フレーム。本体の frzJ の 2 つ目） */
+    const frzHitWidth = () => {
+        try {
+            const w = Number(g_judgObj.frzJ[g_judgPosObj.sfsf]);
+            return Number.isFinite(w) ? w : 4;
+        } catch {
+            return 4;
+        }
+    };
+
+    /**
+     * いまの前後にあるフリーズから、条件に合ういちばん前のものを選ぶ（レーンが分かれば、そのレーンだけから）
+     * @param {number} _now いまのフレーム
+     * @param {number|undefined} _j レーン（本体 Ver 48 から）
+     * @param {function} _match 条件
+     */
+    const pickFreeze = (_now, _j, _match) => {
+        const known = Number.isInteger(_j) && _j >= 0 && _j < g_density.frz.length;
+        let found = null;
+        g_density.frz.forEach((pairs, j) => {
+            // 終わりから 30 フレーム過ぎたものは、もう判定が来ない（キターは終わりで、イクナイは押し損ねた始めか離したときに出る）
+            while (g_density.head[j] < pairs.length && pairs[g_density.head[j]].e + 30 < _now) {
+                g_density.head[j]++;
+            }
+            if (known && j !== _j) {
+                return;
+            }
+            for (let i = g_density.head[j]; i < pairs.length && pairs[i].s <= _now + 30; i++) {
+                if (_match(pairs[i])) {
+                    if (found === null || pairs[i].s < found.s) {
+                        found = pairs[i];
+                    }
+                    return;
+                }
+            }
+        });
+        return found;
+    };
+
+    /** フリーズの始点を取った: どのフリーズかを覚える（離して失敗したときに、それと分かるように） */
+    const onFreezeHit = (_difFrame, _j) => {
+        const now = Number(g_scoreObj?.baseFrame);
+        const dif = Number(_difFrame);
+        if (g_density.notes === null || !Number.isFinite(now) || !Number.isFinite(dif)) {
+            return;
+        }
+        const pair = pickFreeze(now, _j, p => p.hit === null && !p.done && Math.abs(p.s - (now + dif)) <= 1);
+        if (pair !== null) {
+            pair.hit = dif;
+        }
+    };
+
     /**
      * フリーズの判定（Kita・Iknai）を充てるフリーズを決め、その始点の区間を返す（決められなければ null）
+     * 前から順に充てるだけだと、Fadein で流れなかったフリーズや、レーンの分からない本体で押し続けている
+     * ほかのレーンのフリーズに付いてしまうので、時刻で見分ける
      * @param {string} _key kita / iknai
      * @param {number} _now いまのフレーム
      * @param {number|undefined} _j レーン（本体 Ver 48 から）
+     * @param {number} _dif 本体が渡すずれ
      */
-    const freezeSectionOf = (_key, _now, _j) => {
-        // 終わりからずっと過ぎても判定の来ないフリーズは、このプレイで流れなかったもの（Fadein で途中から始めた など）。
-        // 飛ばさないと、あとのフリーズの判定が、流れなかったフリーズの区間に入ってしまう。
-        // （キターは終わりで、イクナイは押し損ねた始めか離したときに出るので、終わりの 30 フレーム後より遅くはならない）
-        g_density.frz.forEach((pairs, j) => {
-            while (g_density.head[j] < pairs.length && pairs[g_density.head[j]][1] + 30 < _now) {
-                g_density.head[j]++;
-            }
-        });
-        let lane = Number.isInteger(_j) && _j >= 0 && _j < g_density.frz.length ? _j : -1;
-        if (lane < 0) {
-            // レーンが分からない本体: まだ判定していない先頭のフリーズの中から選ぶ
-            let best = Infinity;
-            g_density.frz.forEach((pairs, j) => {
-                const pair = pairs[g_density.head[j]];
-                if (pair === undefined) {
-                    return;
-                }
-                // Kita は終点で出る（終点がいちばん近いもの）。Iknai は始点を過ぎたもののうち、始点がいちばん前のもの
-                const score = _key === `kita` ? Math.abs(pair[1] - _now) : (pair[0] <= _now + 30 ? pair[0] : Infinity);
-                if (score < best) {
-                    best = score;
-                    lane = j;
-                }
-            });
+    const freezeSectionOf = (_key, _now, _j, _dif) => {
+        const pick = _match => pickFreeze(_now, _j, p => !p.done && _match(p));
+        const flowing = p => p.s - 10 <= _now && _now <= p.e + 10;
+        let pair = null;
+        if (_key === `kita`) {
+            // 終点のフレームで出る。離した失敗を取り違えて、もう済みにしてしまったもの（レーンの分からない本体）でも、時刻が合えばそれにする
+            const ends = p => Math.abs(p.e - _now) <= 1;
+            pair = pick(p => p.hit !== null && ends(p)) ?? pick(ends) ?? pickFreeze(_now, _j, ends);
+        } else if (Math.abs(_dif) > frzHitWidth()) {
+            // 押し損ね: 「いま＋ずれ」が始点（始点を取れる幅より大きく外れている）
+            pair = pick(p => p.hit === null && Math.abs(p.s - (_now + _dif)) <= 1);
+        } else {
+            // 途中で離した: 取ったときのずれが、そのまま渡ってくる
+            pair = pick(p => p.hit !== null && p.hit === _dif && flowing(p)) ?? pick(p => p.hit !== null && flowing(p));
         }
-        const pair = lane < 0 ? undefined : g_density.frz[lane][g_density.head[lane]];
-        if (pair === undefined) {
+        pair ??= pick(flowing) ?? pick(() => true);
+        if (pair === null) {
             return null;
         }
-        g_density.head[lane]++;
-        return sectionOf(pair[0], g_density.start, g_density.span);
+        pair.done = true;
+        return sectionOf(pair.s, g_density.start, g_density.span);
     };
 
     /**
@@ -298,7 +342,7 @@
         }
         let section = null;
         if (FRZ_JUDGES.includes(JUDG_ORDER[_i])) {
-            section = freezeSectionOf(JUDG_ORDER[_i], now, _j);
+            section = freezeSectionOf(JUDG_ORDER[_i], now, _j, Number(_difFrame));
         } else {
             const dif = Number(_difFrame);
             // 矢印の時刻＝いま＋ノーツまでのフレーム数（大きく外れた値は使わない）。
