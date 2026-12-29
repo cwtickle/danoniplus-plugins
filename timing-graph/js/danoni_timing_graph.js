@@ -544,6 +544,20 @@
         return winDiv;
     };
 
+    /** 前に置いたボタンを外す（設定を変えて描き直すたびに、本体が控えている受け口が残らないように） */
+    const removeButton = () => {
+        const old = document.getElementById(BTN_ID);
+        if (old === null) {
+            return;
+        }
+        try {
+            g_handler.removeByContainer(old);
+        } catch {
+            // 控えの無い古い本体では、要素と一緒に消える
+        }
+        old.remove();
+    };
+
     /** リザルトに窓とボタンを置く（置き直す） */
     const draw = _autoOpen => {
         const root = document.getElementById(`divRoot`);
@@ -555,7 +569,7 @@
             setOpen(false);
         }
         document.getElementById(WIN_ID)?.remove();
-        document.getElementById(BTN_ID)?.remove();
+        removeButton();
         ui.win = null;
         ui.open = false;
         if (root === null || data === null || def.values.enabled !== true) {
