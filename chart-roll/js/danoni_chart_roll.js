@@ -300,8 +300,9 @@
 		const times = [...count.keys()].sort((a, b) => a - b);
 		const ends = lanes.flatMap(l => l.frz.map(f => f[1]));
 		const all = times.concat(ends);
-		const first = all.length > 0 ? Math.min(...all) : 0;
-		const last = all.length > 0 ? Math.max(...all) : 0;
+		// Math.min(...all) は、ノートがとても多いと（10 万ほど）引数の上限を超えて落ちる
+		const first = all.reduce((a, b) => Math.min(a, b), all[0] ?? 0);
+		const last = all.reduce((a, b) => Math.max(a, b), all[0] ?? 0);
 
 		let title = ``;
 		try {
