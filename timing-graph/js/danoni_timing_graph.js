@@ -62,6 +62,7 @@
         frzNg: { ja: `イクナイ`, en: `N.G.` },
         lean: { ja: ` 寄り`, en: `` },
         none: { ja: `このプレイには、押して取った判定がありません`, en: `No hit judgments in this play` },
+        notRecorded: { ja: `「使う」が OFF のプレイだったので、記録がありません`, en: `Not recorded: this was turned off during the play` },
         estimated: { ja: `入力の時刻からの推定`, en: `Estimated from input timestamps` },
         names: {
             ja: { ii: `Ii`, shakin: `Shakin`, matari: `Matari`, shobon: `Shobon`, frz: `フリーズ始点` },
@@ -159,7 +160,15 @@
             if (type === `keydown` && ev.repeat) {
                 return;
             }
-            timing.last = ev.timeStamp;
+            const at = ev.timeStamp;
+            timing.last = at;
+            // その入力の処理が済んだら捨てる。残すと、空押しの時刻を、あとの（入力によらない）判定に使ってしまう。
+            // 1 回の入力で 2 つ以上のレーンが判定されること（同じキーを割り当てたレーン）はあるので、処理の途中では捨てない
+            setTimeout(() => {
+                if (timing.last === at) {
+                    timing.last = null;
+                }
+            }, 0);
         }, { capture: true, passive: true }));
 
     /** フレーム 0 の時刻（フレームごとの「いまの時刻 − フレーム数 × 1 フレーム」の中央の値） */
@@ -184,12 +193,6 @@
         if (last === null || performance.now() - last > 50) {
             return null;
         }
-        // 1 回の入力で 2 つ以上のレーンが判定されることがある（同じキーを割り当てたレーン）ので、その入力の処理が済んでから捨てる
-        setTimeout(() => {
-            if (timing.last === last) {
-                timing.last = null;
-            }
-        }, 0);
         const base = baseTime();
         const frame = Number(g_scoreObj.baseFrame);
         if (base === null || !Number.isFinite(frame)) {
@@ -237,6 +240,8 @@
         data = {
             /** [種類, 遅れ（フレーム。正なら遅い）, 遅れ（ミリ秒）か null] */
             taps: [],
+            /** 「使う」が ON のプレイだったか（リザルトで ON にしたときの文を分ける） */
+            recorded: def.values.enabled === true,
             frameMs: frameMsNow(), startJudged, windows,
             /** 本体が Fast・Slow に数えない幅（フレーム）。読めない本体では 0 */
             justFrames: (() => {
@@ -458,11 +463,17 @@
     };
     const toggle = () => setOpen(!ui.open);
 
-    /** ほかのカスタムjsの窓が開いたら、こちらは閉じる */
-    document.addEventListener(PANEL_EVENT, ev => {
-        if (ev?.detail?.id !== WIN_ID && !ui.busy && ui.open && ui.win !== null) {
+    /** ほかの窓が開いたとき、こちらを隠す（結果の表示の濃さは、開いた側に任せる） */
+    const hideForOther = () => {
+        if (!ui.busy && ui.open && ui.win !== null) {
             ui.open = false;
             ui.win.style.visibility = `hidden`;
+        }
+    };
+    /** ほかのカスタムjsの窓が開いたら、こちらは閉じる */
+    document.addEventListener(PANEL_EVENT, ev => {
+        if (ev?.detail?.id !== WIN_ID) {
+            hideForOther();
         }
     });
 
@@ -499,7 +510,7 @@
         winDiv.id = WIN_ID;
         winDiv.append(box({ left: `${pad}px`, top: `3px`, ...text }, tx(T.title)));
         if (s === null) {
-            winDiv.append(box({ left: `0px`, top: `${_win.h / 2 - 8}px`, width: `${_win.w}px`, textAlign: `center`, ...text, color: `#9aa0b8` }, tx(T.none)));
+            winDiv.append(box({ left: `0px`, top: `${_win.h / 2 - 8}px`, width: `${_win.w}px`, textAlign: `center`, ...text, color: `#9aa0b8` }, tx(data !== null && !data.recorded ? T.notRecorded : T.none)));
             // グラフにする判定が無くても（全部見逃したときなど）、見逃しとフリーズの数は出す
             winDiv.append(box({ left: `0px`, top: `${_win.h / 2 + 12}px`, width: `${_win.w}px`, textAlign: `center`, ...text, color: `#9aa0b8` }, missCounts().join(`   ·   `)));
             return winDiv;
@@ -651,17 +662,11 @@
             }
         }
         // ほかの窓を開いたら、こちらは閉じる（それぞれの処理のあとに呼ばれる）
-        const onOther = () => {
-            if (!ui.busy && ui.open && ui.win !== null) {
-                ui.open = false;
-                ui.win.style.visibility = `hidden`;
-            }
-        };
         [gaugeBtn, distBtn].forEach(b => {
             if (b !== null && b.dataset.timingGraphBound !== `1`) {
                 b.dataset.timingGraphBound = `1`;
-                b.addEventListener(`click`, onOther);
-                b.addEventListener(`contextmenu`, onOther);
+                b.addEventListener(`click`, hideForOther);
+                b.addEventListener(`contextmenu`, hideForOther);
             }
         });
         if (_autoOpen || wasOpen) {
@@ -678,7 +683,8 @@
     };
     const onResultPage = () => {
         try {
-            return typeof g_currentPage === `undefined` ? document.getElementById(WIN_ID) !== null : g_currentPage === `result`;
+            // g_currentPage の無い本体では、本体のリザルトの箱があるかで見分ける
+            return typeof g_currentPage === `undefined` ? document.getElementById(`resultWindow`) !== null : g_currentPage === `result`;
         } catch {
             return false;
         }
