@@ -2,15 +2,27 @@ name: Publish plugin docs
 
 # マージ時に、PRの内容を wiki ページと README の一覧へ反映する。
 #   add:        wiki/<フォルダ名>.md を作成し、README.md / README.en.md の一覧へ行を追加
-#   それ以外:   wiki ページの「更新履歴」へ追記し、README の最新バージョンを更新
+#   それ以外:   wiki ページの「更新履歴」へ追記し、README の最終更新日を更新
 #
 # pull_request_target を使うのは、フォークからのPRでも書き込み権限のトークンを使うため。
 # PR側のコードはチェックアウトしない(ベースブランチ=マージ済みのコードだけを実行する)。
 # タイトル・本文は環境変数経由で渡し、シェルには展開しない。
+#
+# 公開リポジトリでは pull_request_target が既定でブロックされるため、
+# Settings > Actions > Policies で、このファイルに pull_request_target と workflow_dispatch を許可しておくこと。
+#
+# 手動実行(workflow_dispatch): since で指定した日以降にマージされたPRを、古い順にまとめて反映する。
+# 反映済みのPRは重複して追記されないため、多めに指定してよい。
 
 on:
   pull_request_target:
     types: [closed]
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "この日以降にマージされたPRを反映し直す(YYYY-MM-DD)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -26,11 +38,15 @@ jobs:
     # chore: と Dependabot のPRは対象外。wikiのチェックアウト等も走らせないため、ここでも除外する
     # (スクリプト側 plugin_tool.py の SKIP_* にも同じ判定があります。startsWith は大文字小文字を区別しません)。
     if: >-
-      github.event.pull_request.merged == true &&
+      (github.event_name == 'workflow_dispatch' &&
+      github.ref_name == github.event.repository.default_branch) ||
+      (github.event.pull_request.merged == true &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
       !startsWith(github.event.pull_request.title, 'chore:') &&
-      !startsWith(github.event.pull_request.title, 'chore(')
+      !startsWith(github.event.pull_request.title, 'chore('))
     runs-on: ubuntu-latest
+    env:
+      BASE_REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
     steps:
       # ベースブランチ(マージ済みの最新)
       - uses: actions/checkout@v7
@@ -41,32 +57,49 @@ jobs:
           repository: ${{ github.repository }}.wiki
           path: wiki
 
-      - name: List changed files
+      - name: Generate wiki page and README rows
+        id: generate
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          SINCE: ${{ inputs.since }}
         run: |
-          gh api "repos/${REPO}/pulls/${PR_NUMBER}/files" --paginate \
-            --jq '.[] | [.status, .filename] | @tsv' > "${RUNNER_TEMP}/files.tsv"
+          if [ -n "${EVENT_PR}" ]; then
+            echo "${EVENT_PR}" > "${RUNNER_TEMP}/targets.txt"
+          else
+            if ! [[ "${SINCE}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+              echo "::error::since は YYYY-MM-DD 形式で指定してください。"
+              exit 1
+            fi
+            gh pr list --repo "${REPO}" --state merged --base "${BASE_REF}" \
+              --search "merged:>=${SINCE}" --limit 500 \
+              --json number,mergedAt --jq 'sort_by(.mergedAt) | .[].number' > "${RUNNER_TEMP}/targets.txt"
+          fi
 
-      - name: Generate wiki page and README rows
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_MERGED_AT: ${{ github.event.pull_request.merged_at }}
-          REPO: ${{ github.repository }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: |
-          python3 .github/scripts/plugin_tool.py publish \
-            --files "${RUNNER_TEMP}/files.tsv" --wiki-dir wiki
+          FAILED=""
+          while read -r N; do
+            echo "--- PR #${N}"
+            gh api "repos/${REPO}/pulls/${N}" > "${RUNNER_TEMP}/pr.json"
+            gh api "repos/${REPO}/pulls/${N}/files" --paginate \
+              --jq '.[] | [.status, .filename] | @tsv' > "${RUNNER_TEMP}/files.tsv"
+
+            PR_TITLE=$(jq -r '.title' "${RUNNER_TEMP}/pr.json")
+            PR_BODY=$(jq -r '.body // ""' "${RUNNER_TEMP}/pr.json")
+            PR_AUTHOR=$(jq -r '.user.login' "${RUNNER_TEMP}/pr.json")
+            PR_URL=$(jq -r '.html_url' "${RUNNER_TEMP}/pr.json")
+            PR_MERGED_AT=$(jq -r '.merged_at' "${RUNNER_TEMP}/pr.json")
+            export PR_TITLE PR_BODY PR_AUTHOR PR_URL PR_MERGED_AT
+
+            # 1件が検証エラーでも、残りのPRは処理を続ける
+            python3 .github/scripts/plugin_tool.py publish \
+              --files "${RUNNER_TEMP}/files.tsv" --wiki-dir wiki || FAILED="${FAILED} #${N}"
+          done < "${RUNNER_TEMP}/targets.txt"
+
+          echo "failed=${FAILED}" >> "${GITHUB_OUTPUT}"
 
       - name: Push wiki
         working-directory: wiki
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -74,15 +107,12 @@ jobs:
           if git diff --cached --quiet; then
             echo "wiki に変更はありません。"
           else
-            git commit -m "docs: update plugin pages (#${PR_NUMBER})"
+            git commit -m "docs: update plugin pages"
             git pull --rebase
             git push
           fi
 
       - name: Push README
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -90,7 +120,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "README に変更はありません。"
           else
-            git commit -m "docs: update plugin list (#${PR_NUMBER})"
+            git commit -m "docs: update plugin list"
             git pull --rebase origin "${BASE_REF}"
             git push origin "HEAD:${BASE_REF}"
           fi
@@ -102,3 +132,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow enable daily-release.yml --repo "${GITHUB_REPOSITORY}"
+
+      - name: Report failed PRs
+        if: steps.generate.outputs.failed != ''
+        env:
+          FAILED: ${{ steps.generate.outputs.failed }}
+        run: |
+          echo "::error::反映できなかったPR:${FAILED}"
+          exit 1
