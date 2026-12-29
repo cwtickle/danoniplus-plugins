@@ -131,6 +131,8 @@
 		fewNotes: [`ノートが少ないので推定できませんでした（BPM 120 にしています）`, `Too few notes to estimate (using BPM 120)`],
 		auto: [`自動で推定した値`, `Estimated automatically`],
 		manual: [`手で直した値（このブラウザに保存）`, `Corrected by hand (saved in this browser)`],
+		unsaved: [`手で直した値（保存できませんでした。閉じると消えます）`, `Corrected by hand (could not be saved; lost when closed)`],
+		segMax: [`区間が多いため、これ以上は分けられません`, `Too many sections to split further`],
 		sections: [`区間`, `Sections`],
 		section: [`区間`, `Section`],
 		bpm: [`BPM`, `BPM`],
@@ -793,7 +795,8 @@
 			merged.push(p);
 		}
 		parts.length = 0;
-		parts.push(...merged);
+		// push(...merged) は、区間がとても多いと引数の上限を超えて落ちる
+		merged.forEach(p => parts.push(p));
 		// 倍・半分の BPM を、区間のノート全体で比べ直す（BPM は最初の窓で決まるので、序盤がまばらな譜面で迷うことがある）
 		parts.forEach(p => {
 			const ts2 = ts.slice(p.i0, p.i1);
@@ -829,13 +832,14 @@
 		return { segs, ok: true };
 	};
 
-	/** 推定の控え（譜面の見分けごと） */
+	/** 推定の控え（譜面の見分けごと。小節の頭は同時押しの数で決めるので、時刻が同じでも数が違えば別に控える） */
 	const estCache = new Map();
 	const estimateCached = _chart => {
-		if (!estCache.has(_chart.sigAbs)) {
-			estCache.set(_chart.sigAbs, estimate(_chart));
+		const key = `${_chart.sigAbs}#${_chart.times.map(t => _chart.count.get(t) ?? 1).join(`,`)}`;
+		if (!estCache.has(key)) {
+			estCache.set(key, estimate(_chart));
 		}
-		return estCache.get(_chart.sigAbs);
+		return estCache.get(key);
 	};
 
 	/** 外れ（0）と、細かい位置（32 分・48 分・24 分）のノートの数 */
@@ -970,13 +974,16 @@
 	const readStore = () => {
 		try {
 			const raw = JSON.parse(localStorage.getItem(STORE_KEY) ?? `{}`);
-			return raw !== null && typeof raw === `object` && raw.items !== null && typeof raw.items === `object` ? raw : { v: 1, items: {} };
+			// 配列だと、名前で入れた値が JSON に残らず、保存したつもりで消える
+			return raw !== null && typeof raw === `object` && raw.items !== null && typeof raw.items === `object` && !Array.isArray(raw.items) ? raw : { v: 1, items: {} };
 		} catch {
 			return { v: 1, items: {} };
 		}
 	};
+	/** 保存できる区間の数（読むときも、これより多いものは壊れた値として捨てる） */
+	const SEG_MAX = 1000;
 	const cleanSegs = _raw => {
-		if (!Array.isArray(_raw) || _raw.length === 0 || _raw.length > 200) {
+		if (!Array.isArray(_raw) || _raw.length === 0 || _raw.length > SEG_MAX) {
 			return null;
 		}
 		const segs = [];
@@ -1015,7 +1022,11 @@
 		return cleanSegs(item.segs.map(s => (s === null || typeof s !== `object` ? s
 			: { ...s, anchor: Number(s.anchor) + shift, from: s.from === null || s.from === undefined ? s.from : Number(s.from) + shift })));
 	};
+	/** 保存する（_segs が null なら消す）。保存できたら true */
 	const writeSaved = (_chart, _segs) => {
+		if (_segs !== null && _segs.length > SEG_MAX) {
+			return false;
+		}
 		try {
 			const st = readStore();
 			delete st.items[storeKeyOld(_chart)];
@@ -1033,8 +1044,10 @@
 				keys.sort((a, b) => (st.items[a].at ?? 0) - (st.items[b].at ?? 0)).slice(0, keys.length - STORE_MAX).forEach(k => delete st.items[k]);
 			}
 			localStorage.setItem(STORE_KEY, JSON.stringify({ v: 1, items: st.items }));
+			return true;
 		} catch (e) {
 			console.warn(`${TAG} 保存できませんでした`, e);
+			return false;
 		}
 	};
 
@@ -1052,10 +1065,13 @@
 	const PAD = 48;
 	/** 右の BPM の欄 */
 	const BPM_W = 64;
+	/** レーンの幅の下限・操作の欄の幅 */
+	const LANE_MIN = 12;
+	const PANEL_W = 340;
 
 	const ui = {
-		root: null, scroller: null, spacer: null, canvas: null, panel: null,
-		chart: null, segs: [], auto: [], autoOk: true, autoFrom: null, manual: false, sel: 0, cursor: null,
+		root: null, body: null, scroller: null, spacer: null, canvas: null, panel: null,
+		chart: null, segs: [], auto: [], autoOk: true, autoFrom: null, manual: false, saveFailed: false, sel: 0, cursor: null,
 		zoom: 2.5, dir: `down`, color: `quant`, look: `image`, sub: `16`, frzShadowBase: `#000000`,
 		laneW: 30, ringW: 0, t0: 0, t1: 0, q: [], qRing: [], offTimes: [], qCount: {},
 		raf: 0, onKey: null, onResize: null,
@@ -1157,16 +1173,23 @@
 		if (ui.root === null) {
 			return;
 		}
-		const area = ui.scroller.clientWidth;
 		const keyNum = Math.max(ui.chart.keyNum, 1);
 		ui.ringW = ui.chart.rings.length > 0 ? 30 : 0;
-		ui.laneW = Math.max(12, Math.min(44, Math.floor((area - AXIS_W - ui.ringW - BPM_W - 16) / keyNum)));
+		// 横に並べると全部のレーンが入らない縦長の画面（スマホなど）では、操作の欄を下に回す
+		const stack = ui.body.clientWidth - PANEL_W < AXIS_W + LANE_MIN * keyNum + ui.ringW + BPM_W && ui.body.clientHeight >= 420;
+		ui.body.style.flexDirection = stack ? `column` : `row`;
+		Object.assign(ui.panel.style, stack
+			? { width: `100%`, flex: `0 0 42%`, borderLeft: `none`, borderTop: `1px solid #2c3550` }
+			: { width: `${PANEL_W}px`, flex: `0 0 ${PANEL_W}px`, borderLeft: `1px solid #2c3550`, borderTop: `none` });
+		const area = ui.scroller.clientWidth;
+		ui.laneW = Math.max(LANE_MIN, Math.min(44, Math.floor((area - AXIS_W - ui.ringW - BPM_W - 16) / keyNum)));
 		const w = AXIS_W + ui.laneW * keyNum + ui.ringW + BPM_W;
+		// 入りきらない幅なら、横にもスクロールできる（横のスクロールバーが出たあとの高さで描く）
+		ui.canvas.style.width = `${w}px`;
 		const h = ui.scroller.clientHeight;
 		const dpr = window.devicePixelRatio || 1;
 		ui.canvas.width = Math.round(w * dpr);
 		ui.canvas.height = Math.round(h * dpr);
-		ui.canvas.style.width = `${w}px`;
 		ui.canvas.style.height = `${h}px`;
 		ui.spacer.style.height = `${Math.max(totalHeight() - h, 0)}px`;
 		requestDraw();
@@ -1293,6 +1316,10 @@
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		ctx.fillStyle = `#0b0e15`;
 		ctx.fillRect(0, 0, W, H);
+		if (ui.segs.length === 0) {
+			// 推定が済むまで
+			return;
+		}
 		const y = _t => yAbs(_t) - top;
 		// 画面の外のノートも、はみ出す分だけは描く（画像のノートは斜めに回すと 1 辺の √2 倍まで広がる）
 		const over = Math.max(20, Math.ceil(noteSize() * Math.SQRT2 / 2) + 2);
@@ -1566,7 +1593,7 @@
 		ui.sel = Math.min(ui.sel, ui.segs.length - 1);
 		if (!_keepAuto) {
 			ui.manual = true;
-			writeSaved(ui.chart, ui.segs);
+			ui.saveFailed = !writeSaved(ui.chart, ui.segs);
 		}
 		classifyAll();
 		renderPanel();
@@ -1620,7 +1647,7 @@
 	};
 
 	const splitAtCursor = () => {
-		if (ui.cursor === null) {
+		if (ui.cursor === null || ui.segs.length >= SEG_MAX) {
 			return;
 		}
 		const i = segIndexAt(ui.segs, ui.cursor);
@@ -1724,7 +1751,8 @@
 
 	const renderPanel = () => {
 		const p = ui.panel;
-		if (p === null) {
+		// 区間が空なのは、推定が済むまで（開いてすぐ）
+		if (p === null || ui.segs.length === 0) {
 			return;
 		}
 		const keepScroll = p.scrollTop;
@@ -1735,8 +1763,9 @@
 		const segs = ui.segs;
 		const s = segs[ui.sel];
 
-		p.appendChild(el(`div`, { fontSize: `12px`, color: ui.manual ? `#ffc14d` : `#9aa3b5` },
-			ui.manual ? tx(`manual`) : (ui.autoOk ? tx(`auto`) : tx(`fewNotes`))));
+		const unsaved = ui.manual && ui.saveFailed;
+		p.appendChild(el(`div`, { fontSize: `12px`, color: unsaved ? `#ff7a7a` : (ui.manual ? `#ffc14d` : `#9aa3b5`) },
+			ui.manual ? tx(unsaved ? `unsaved` : `manual`) : (ui.autoOk ? tx(`auto`) : tx(`fewNotes`))));
 		if (!ui.manual && ui.autoFrom !== null) {
 			let name = ``;
 			try {
@@ -1815,11 +1844,12 @@
 		p.appendChild(heading(tx(`cursor`)));
 		p.appendChild(el(`div`, { fontSize: `12px`, color: `#cfd6e6`, minHeight: `18px` }, cursorText()));
 		if (ui.cursor !== null) {
-			p.appendChild(row(button(tx(`split`), splitAtCursor), ui.sel > 0 ? button(tx(`moveStart`), moveStartToCursor) : null));
+			p.appendChild(row(segs.length < SEG_MAX ? button(tx(`split`), splitAtCursor) : el(`span`, { color: `#9aa3b5`, fontSize: `12px` }, tx(`segMax`)), ui.sel > 0 ? button(tx(`moveStart`), moveStartToCursor) : null));
 		}
 
 		// 外れたノート
-		p.appendChild(heading(`${tx(`offgrid`)}: ${ui.offTimes.length}`));
+		// 数は凡例と同じ（同じ時刻に 2 つあれば 2）。前へ・次へは、時刻ごとに動く
+		p.appendChild(heading(`${tx(`offgrid`)}: ${ui.qCount[0] ?? 0}`));
 		if (ui.offTimes.length > 0) {
 			p.appendChild(row(button(tx(`prev`), () => jumpOff(-1)), button(tx(`next`), () => jumpOff(1))));
 		}
@@ -2000,18 +2030,22 @@
 		ui.dir = def.values.dir === `up` ? `up` : `down`;
 		ui.cursor = null;
 		ui.sel = 0;
+		// 前に開いた譜面のものを残さない（推定が済むまでは空）
+		ui.segs = [];
+		ui.manual = false;
+		ui.saveFailed = false;
 
 		const body = el(`div`, { flex: `1`, display: `flex`, minHeight: `0` });
-		const scroller = el(`div`, { flex: `1`, overflowY: `auto`, overflowX: `hidden`, position: `relative`, overscrollBehavior: `contain`, minWidth: `0` });
+		const scroller = el(`div`, { flex: `1`, overflowY: `auto`, overflowX: `auto`, position: `relative`, overscrollBehavior: `contain`, minWidth: `0`, minHeight: `0` });
 		const canvas = el(`canvas`, { position: `sticky`, top: `0`, display: `block`, cursor: `crosshair` });
 		const spacer = el(`div`, {});
 		scroller.appendChild(canvas);
 		scroller.appendChild(spacer);
-		const panel = el(`div`, { width: `340px`, flex: `0 0 340px`, overflowY: `auto`, padding: `6px 12px 16px`, borderLeft: `1px solid #2c3550`, boxSizing: `border-box` });
+		const panel = el(`div`, { width: `${PANEL_W}px`, flex: `0 0 ${PANEL_W}px`, overflowY: `auto`, padding: `6px 12px 16px`, borderLeft: `1px solid #2c3550`, boxSizing: `border-box` });
 		body.appendChild(scroller);
 		body.appendChild(panel);
 		root.appendChild(body);
-		Object.assign(ui, { scroller, canvas, spacer, panel });
+		Object.assign(ui, { body, scroller, canvas, spacer, panel });
 
 		const margin = beatLen(120) * 2;
 		ui.t0 = chart.first - margin;
@@ -2026,6 +2060,9 @@
 			}
 		}, { passive: false });
 		canvas.addEventListener(`click`, ev => {
+			if (ui.segs.length === 0) {
+				return;
+			}
 			const r = canvas.getBoundingClientRect();
 			ui.cursor = tAbs(ev.clientY - r.top + scroller.scrollTop);
 			// いちばん近いノートが 6 px 以内なら、そのノートの時刻にする
