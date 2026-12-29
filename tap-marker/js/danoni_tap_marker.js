@@ -99,7 +99,7 @@
 
     /** 印を置く層（ページのいちばん手前。全画面表示のときは、その要素の中） */
     const getRoot = () => {
-        const parent = document.fullscreenElement ?? document.documentElement;
+        const parent = document.fullscreenElement ?? document.webkitFullscreenElement ?? document.documentElement;
         let root = document.getElementById(ROOT_ID);
         if (root === null) {
             root = document.createElement(`div`);
@@ -290,6 +290,12 @@
             clearAll();
         }
     });
+    // 指を置いたまま全画面表示が切り替わったら、印の層も移す（全画面の要素の外に残ると、その裏に隠れる）
+    [`fullscreenchange`, `webkitfullscreenchange`].forEach(type => document.addEventListener(type, () => {
+        if (document.getElementById(ROOT_ID) !== null) {
+            getRoot();
+        }
+    }));
     def.onChange = key => {
         if (key === `enabled` || key === `scope` || key === `mouse`) {
             clearAll();
