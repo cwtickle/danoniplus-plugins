@@ -272,6 +272,11 @@
         }, LISTEN);
         window.addEventListener(`pointermove`, ev => {
             const id = `p${ev.pointerId}`;
+            if (markers.has(id) && !isActive()) {
+                // 指を置いたまま、出さない画面に移った
+                up(id, true);
+                return;
+            }
             // マウスは、全部のボタンを離すまで「離した」合図が来ない。左を離していたら、ここで消す
             if (ev.pointerType === `mouse` && (ev.buttons & 1) === 0) {
                 up(id);
@@ -305,6 +310,18 @@
             clearAll();
         }
     });
+    // 指を置いたまま画面が変わったら、出さない画面には残さない（指を動かさなければ、動いた合図も来ない）
+    if (typeof g_customJsObj === `object` && g_customJsObj !== null) {
+        [`result`, `title`, `option`].forEach(name => {
+            if (Array.isArray(g_customJsObj[name])) {
+                g_customJsObj[name].push(() => {
+                    if (!isActive()) {
+                        clearAll();
+                    }
+                });
+            }
+        });
+    }
     // 指を置いたまま全画面表示が切り替わったら、印の層も移す（全画面の要素の外に残ると、その裏に隠れる）
     [`fullscreenchange`, `webkitfullscreenchange`].forEach(type => document.addEventListener(type, () => {
         if (document.getElementById(ROOT_ID) !== null) {
