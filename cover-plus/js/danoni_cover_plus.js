@@ -269,6 +269,11 @@
 	};
 
 	window.addEventListener(`keydown`, evt => {
+		// 新しい押し始め＝前に止めたキーはもう離れている。別のウィンドウで離すなどして「離した」が届かないと、覚えが残り、
+		// このあとの「離した」まで止めて、本体ではレーンが押されたままになる
+		if (!evt.repeat) {
+			swallowed.delete(evt.code);
+		}
 		if (!isActive()) {
 			return;
 		}
@@ -297,6 +302,13 @@
 				&& g_stateObj.filterLock === C_FLG_OFF && !engineCodes.has(code) && !isPaused()) {
 				block(evt);
 				moveCover(code === down ? step : -step);
+				return;
+			}
+
+			// 押し始めを止めたキーの繰り返しは、途中で Shift などを離しても本体に渡さない（PgUp などは繰り返しも本体が受けるので、
+			// 渡すとレーンの判定が出て、「離した」は止めるため押されたままになる）
+			if (evt.repeat && swallowed.has(code)) {
+				block(evt);
 				return;
 			}
 
