@@ -275,6 +275,10 @@
 			swallowed.delete(evt.code);
 		}
 		if (!isActive()) {
+			// 止めたキーを押したままリザルトなどへ移ったときの繰り返し。渡すと、「離した」は止めるため、本体では押されたままになる
+			if (evt.repeat && swallowed.has(evt.code)) {
+				block(evt);
+			}
 			return;
 		}
 		try {
@@ -342,7 +346,7 @@
 		engineCodes = new Set();
 		offSaved = null;
 		hidden = new Map();
-		swallowed.clear();
+		// swallowed は空にしない（押したままリトライしたとき、繰り返しがレーンの判定になる）。古い覚えは、次の押し始めと「離した」で消える
 		startPos = null;
 		try {
 			if (carried !== null && safe(() => g_hidSudObj.filterPos, 0) === 0) {
