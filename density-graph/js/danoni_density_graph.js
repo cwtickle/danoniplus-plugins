@@ -702,6 +702,17 @@
         }
     });
 
+    // フリーズの始点を取ったとき（レーンは本体 Ver 48 から）
+    if (Array.isArray(g_customJsObj.judg_frzHit)) {
+        g_customJsObj.judg_frzHit.push((_difFrame, _j) => {
+            try {
+                onFreezeHit(_difFrame, _j);
+            } catch {
+                // 覚えられなくても、時刻だけで見分ける
+            }
+        });
+    }
+
     // リングノートの判定（本体 53.4.0 以降。フレームの処理の中で出て、レーンは -1 で来る）
     JUDG_ORDER.forEach((key, i) => {
         const hooks = g_customJsObj[`judg_ring_${key}`];
