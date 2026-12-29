@@ -230,7 +230,8 @@
 			let frzBar = null;
 			let frzShadow = ``;
 			try {
-				const cIdx = g_keyObj[`color${kPtn}_0`]?.[j] ?? g_keyObj[`color${kPtn}`]?.[j];
+				// `_0` の付かないほうが、キーコンフィグで選んでいるカラーグループ（プレイで使われる色）
+				const cIdx = g_keyObj[`color${kPtn}`]?.[j] ?? g_keyObj[`color${kPtn}_0`]?.[j];
 				color = firstHex(g_headerObj.setColor?.[cIdx]) ?? firstHex(g_dfColorObj?.setColorType2?.[cIdx]);
 				shadow = typeof g_headerObj.setShadowColor?.[cIdx] === `string` ? g_headerObj.setShadowColor[cIdx] : ``;
 				frzNormal = firstColor(g_headerObj.frzColor?.[cIdx]?.[0]);
@@ -669,6 +670,13 @@
 		return anchor;
 	};
 
+	/**
+	 * 区間を延ばしながらの合わせ直しと当てはまりは、直前の FIT_MAX 個だけで見る。それより長くなったら、合わせ直しは FIT_STEP 個ごと。
+	 * 毎回、区間の頭から全部を数えると、ノートの数の 2 乗で重くなり、とても長い譜面で画面が止まる
+	 */
+	const FIT_MAX = 4096;
+	const FIT_STEP = 256;
+
 	/** 譜面全体を推定する。返すのは区間の並び { from, anchor, bpm, beats } */
 	const estimate = _chart => {
 		const ts = _chart.times;
@@ -693,6 +701,8 @@
 			let { len, phi } = refine(ts.slice(i0, w1), fit.len, fit.phi);
 			let end = w1;
 			let next = n;
+			let fitAt = end;
+			const from = _end => Math.max(i0, _end - FIT_MAX);
 			// 比べる基準: 当てはまりのよかった所の平均（合わないノートを取り込んで下がった平均では比べない）
 			let ref = meanLL(ts, i0, end, len, phi);
 			// 区切りでなかったあとは、しばらく調べ直さない（推定し直しが重いため）。曲の最後のかたまりだけは必ず調べる
@@ -705,14 +715,15 @@
 				}
 				const cm = meanLL(ts, end, cEnd, len, phi);
 				if (cm >= ref - 0.9) {
-					ref = Math.max(ref, meanLL(ts, i0, cEnd, len, phi));
+					ref = Math.max(ref, meanLL(ts, from(cEnd), cEnd, len, phi));
 				} else if (cEnd - end >= 8 && (cool-- <= 0 || cEnd === n)) {
 					// まず、BPM が少しずれていただけか（ここまでを合わせ直すと、前を崩さずにこのかたまりも合う）
-					const r = refine(ts.slice(i0, cEnd), len, phi);
+					const r = refine(ts.slice(from(cEnd), cEnd), len, phi);
 					if (meanLL(ts, end, cEnd, r.len, r.phi) >= ref - 0.9
-						&& meanLL(ts, i0, end, r.len, r.phi) >= meanLL(ts, i0, end, len, phi) - 0.2) {
+						&& meanLL(ts, from(end), end, r.len, r.phi) >= meanLL(ts, from(end), end, len, phi) - 0.2) {
 						({ len, phi } = r);
 						end = cEnd;
+						fitAt = end;
 						continue;
 					}
 					const w2 = windowEnd(ts, end);
@@ -753,10 +764,18 @@
 					cool = alt !== null && !related ? 0 : 3;
 				}
 				end = cEnd;
-				({ len, phi } = refine(ts.slice(i0, end), len, phi));
+				if (end - i0 <= FIT_MAX || end - fitAt >= FIT_STEP) {
+					({ len, phi } = refine(ts.slice(from(end), end), len, phi));
+					fitAt = end;
+				}
 			}
-			parts.push({ i0, i1: Math.min(next, n), len, phi });
-			i0 = Math.min(next, n);
+			const i1 = Math.min(next, n);
+			if (i1 - i0 > FIT_MAX) {
+				// 最後に一度だけ、区間の全部で合わせる
+				({ len, phi } = refine(ts.slice(i0, i1), len, phi));
+			}
+			parts.push({ i0, i1, len, phi });
+			i0 = i1;
 		}
 		// 同じ BPM で拍もそろう、となりの区間はまとめる（区切りの見立て違い。まとめたほうが BPM も細かく合う）
 		const merged = [];
@@ -1038,7 +1057,7 @@
 		root: null, scroller: null, spacer: null, canvas: null, panel: null,
 		chart: null, segs: [], auto: [], autoOk: true, autoFrom: null, manual: false, sel: 0, cursor: null,
 		zoom: 2.5, dir: `down`, color: `quant`, look: `image`, sub: `16`, frzShadowBase: `#000000`,
-		laneW: 30, ringW: 0, t0: 0, t1: 0, q: [], offTimes: [], qCount: {},
+		laneW: 30, ringW: 0, t0: 0, t1: 0, q: [], qRing: [], offTimes: [], qCount: {},
 		raf: 0, onKey: null, onResize: null,
 	};
 
@@ -1101,6 +1120,14 @@
 				}
 			});
 			return { qn, qs };
+		});
+		ui.qRing = ui.chart.rings.map(t => {
+			const L = classify(segs, t).L;
+			ui.qCount[L]++;
+			if (L === 0) {
+				off.add(t);
+			}
+			return L;
 		});
 		ui.offTimes = [...off].sort((a, b) => a - b);
 	};
@@ -1486,11 +1513,19 @@
 		});
 		// リング
 		if (ui.ringW > 0) {
-			ctx.fillStyle = `#ffaa3c`;
 			for (let k = lower(ui.chart.rings, tA); k < ui.chart.rings.length && ui.chart.rings[k] <= tB; k++) {
+				const L = ui.qRing[k];
+				ctx.fillStyle = ui.color === `quant` ? QCOLOR[L] : `#ffaa3c`;
 				ctx.beginPath();
 				ctx.arc(lanesR + 4 + (ui.ringW - 4) / 2, y(ui.chart.rings[k]), 4, 0, Math.PI * 2);
 				ctx.fill();
+				if (L === 0) {
+					ctx.strokeStyle = `#ff3030`;
+					ctx.lineWidth = 2;
+					ctx.beginPath();
+					ctx.arc(lanesR + 4 + (ui.ringW - 4) / 2, y(ui.chart.rings[k]), 6, 0, Math.PI * 2);
+					ctx.stroke();
+				}
 			}
 		}
 
@@ -1674,12 +1709,28 @@
 		return `${bar}（${fmtTime(ui.cursor)}・${Math.round(ui.cursor * 10) / 10} ${tx(`frames`)}）`;
 	};
 
+	/** キーボードで選べる物（見えているもの） */
+	const focusables = _root => [..._root.querySelectorAll(`button, input, select, [tabindex="0"]`)].filter(e => e.getClientRects().length > 0);
+	/** Tab の移動。後ろに隠れている本体のほうへは出さない */
+	const moveFocus = _dir => {
+		const list = focusables(ui.root);
+		if (list.length === 0) {
+			return;
+		}
+		const i = list.indexOf(document.activeElement);
+		list[i < 0 ? (_dir > 0 ? 0 : list.length - 1) : (i + _dir + list.length) % list.length].focus();
+	};
+	const focusName = _e => `${_e.tagName}/${_e.tagName === `BUTTON` || _e.tagName === `DIV` ? _e.textContent : ``}`;
+
 	const renderPanel = () => {
 		const p = ui.panel;
 		if (p === null) {
 			return;
 		}
 		const keepScroll = p.scrollTop;
+		// キーボードで選んでいた物は、作り直したあとも選んだままにする（マウスで押したボタンは、キーで続けて押されないように戻さない）
+		const act = document.activeElement;
+		const before = act !== null && p.contains(act) && act.matches(`:focus-visible`) ? { i: focusables(p).indexOf(act), name: focusName(act) } : null;
 		p.replaceChildren();
 		const segs = ui.segs;
 		const s = segs[ui.sel];
@@ -1707,6 +1758,8 @@
 				padding: `2px 6px`, cursor: `pointer`, fontSize: `12px`,
 				background: i === ui.sel ? `#2a3550` : `transparent`, color: i === ui.sel ? `#ffffff` : `#cfd6e6`,
 			}, `${i + 1}. ${fmtTime(start)}〜　BPM ${fmtBpm(g.bpm)}　${g.beats}/4`);
+			r.tabIndex = 0;
+			r.setAttribute(`role`, `button`);
 			r.addEventListener(`click`, () => {
 				ui.sel = i;
 				scrollToTime(start);
@@ -1814,6 +1867,11 @@
 			p.appendChild(row(button(tx(`reset`), resetToAuto, tx(`resetNote`))));
 		}
 		p.appendChild(el(`div`, { fontSize: `11px`, color: `#7d879d`, marginTop: `10px` }, tx(`keysHelp`)));
+		if (before !== null) {
+			const list = focusables(p);
+			const same = list[before.i] !== undefined && focusName(list[before.i]) === before.name ? list[before.i] : list.find(e => focusName(e) === before.name);
+			(same ?? ui.root).focus({ preventScroll: true });
+		}
 		p.scrollTop = keepScroll;
 	};
 
@@ -1851,6 +1909,8 @@
 			font: `13px/1.5 "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, sans-serif`, display: `flex`, flexDirection: `column`,
 		});
 		root.id = ROOT_ID;
+		root.tabIndex = -1;
+		root.style.outline = `none`;
 		const head = el(`div`, { display: `flex`, alignItems: `center`, padding: `6px 12px`, borderBottom: `1px solid #2c3550`, gap: `12px` });
 		head.appendChild(el(`div`, { fontWeight: `bold`, fontSize: `15px`, color: `#ffffff` }, tx(`title`)));
 		head.appendChild(el(`div`, { flex: `1`, color: `#aab3c7`, overflow: `hidden`, whiteSpace: `nowrap`, textOverflow: `ellipsis` }, chart?.title ?? ``));
@@ -1858,9 +1918,12 @@
 		root.appendChild(head);
 		document.body.appendChild(root);
 		ui.root = root;
+		// 開くのに使ったボタンを選んだままだと、Enter などがそちらに働く
+		root.focus({ preventScroll: true });
 
 		ui.onKey = ev => {
-			const inField = ev.target instanceof HTMLElement && ui.root?.contains(ev.target) && [`INPUT`, `SELECT`].includes(ev.target.tagName);
+			const inside = ev.target instanceof HTMLElement && ui.root?.contains(ev.target);
+			const inField = inside && [`INPUT`, `SELECT`].includes(ev.target.tagName);
 			ev.stopImmediatePropagation();
 			// 押し続けの繰り返しは数えない（開く前から押していたキーは、繰り返ししか届かない。数えると、その「離した」も止めてしまう）
 			if (!ev.repeat) {
@@ -1870,6 +1933,22 @@
 				ev.preventDefault();
 				closeRoll();
 				return;
+			}
+			if (ev.key === `Tab` && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+				ev.preventDefault();
+				moveFocus(ev.shiftKey ? -1 : 1);
+				return;
+			}
+			if (inside && (ev.key === `Enter` || ev.key === ` `)) {
+				if (ev.target.tagName === `BUTTON`) {
+					// ボタンは、ブラウザのふつうの動きで押される
+					return;
+				}
+				if (ev.target.getAttribute(`role`) === `button`) {
+					ev.preventDefault();
+					ev.target.click();
+					return;
+				}
 			}
 			if (inField || ui.scroller === null || ui.scroller === undefined) {
 				return;
