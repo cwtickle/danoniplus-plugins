@@ -132,6 +132,7 @@
 		auto: [`自動で推定した値`, `Estimated automatically`],
 		manual: [`手で直した値（このブラウザに保存）`, `Corrected by hand (saved in this browser)`],
 		unsaved: [`手で直した値（保存できませんでした。閉じると消えます）`, `Corrected by hand (could not be saved; lost when closed)`],
+		stillSaved: [`前に直した値を消せませんでした（次に開くと戻ります）`, `The saved correction could not be removed (it will come back next time)`],
 		segMax: [`区間が多いため、これ以上は分けられません`, `Too many sections to split further`],
 		sections: [`区間`, `Sections`],
 		section: [`区間`, `Section`],
@@ -1071,10 +1072,10 @@
 
 	const ui = {
 		root: null, body: null, scroller: null, spacer: null, canvas: null, panel: null,
-		chart: null, segs: [], auto: [], autoOk: true, autoFrom: null, manual: false, saveFailed: false, sel: 0, cursor: null,
+		chart: null, segs: [], auto: [], autoOk: true, autoFrom: null, manual: false, saveFailed: false, renderSoon: false, pressing: false, sel: 0, cursor: null,
 		zoom: 2.5, dir: `down`, color: `quant`, look: `image`, sub: `16`, frzShadowBase: `#000000`,
 		laneW: 30, ringW: 0, t0: 0, t1: 0, q: [], qRing: [], offTimes: [], qCount: {},
-		raf: 0, onKey: null, onResize: null,
+		raf: 0, onKey: null, onResize: null, onRelease: null,
 	};
 
 	const el = (_tag, _style = {}, _text = null) => {
@@ -1109,9 +1110,10 @@
 	const heading = _text => el(`div`, { margin: `12px 0 4px`, fontWeight: `bold`, color: `#ffffff`, borderBottom: `1px solid #2c3550`, paddingBottom: `2px` }, _text);
 
 	const fmtTime = _f => {
-		const sec = Math.max(_f, 0) / fps();
-		const m = Math.floor(sec / 60);
-		return `${m}:${(sec - m * 60).toFixed(2).padStart(5, `0`)}`;
+		// 先に 1/100 秒へ丸めてから分と秒に分ける（分けてから丸めると、0:60.00 のような表示が出る）
+		const cs = Math.round(Math.max(_f, 0) / fps() * 100);
+		const m = Math.floor(cs / 6000);
+		return `${m}:${((cs - m * 6000) / 100).toFixed(2).padStart(5, `0`)}`;
 	};
 	const fmtBpm = _b => (Math.abs(_b - Math.round(_b * 100) / 100) < 1e-6 ? _b.toFixed(2) : _b.toFixed(3));
 
@@ -1588,7 +1590,8 @@
 
 	/* ---------------- 横の欄（区間・カーソル・表示） ---------------- */
 
-	const commit = (_keepAuto = false) => {
+	/** _fromField は、入力欄の確定（change）から */
+	const commit = (_keepAuto = false, _fromField = false) => {
 		ui.segs = normalizeSegs(ui.segs);
 		ui.sel = Math.min(ui.sel, ui.segs.length - 1);
 		if (!_keepAuto) {
@@ -1596,7 +1599,11 @@
 			ui.saveFailed = !writeSaved(ui.chart, ui.segs);
 		}
 		classifyAll();
-		renderPanel();
+		if (_fromField) {
+			renderPanelSoon();
+		} else {
+			renderPanel();
+		}
 		requestDraw();
 	};
 
@@ -1640,10 +1647,10 @@
 		commit();
 	};
 
-	const setSel = (_fn) => {
+	const setSel = (_fn, _fromField = false) => {
 		const s = ui.segs[ui.sel];
 		ui.segs[ui.sel] = { ...s, ..._fn(s) };
-		commit();
+		commit(false, _fromField);
 	};
 
 	const splitAtCursor = () => {
@@ -1693,7 +1700,7 @@
 		ui.segs = ui.auto.map(s => ({ ...s }));
 		ui.manual = false;
 		ui.sel = 0;
-		writeSaved(ui.chart, null);
+		ui.saveFailed = !writeSaved(ui.chart, null) && loadSaved(ui.chart) !== null;
 		commit(true);
 	};
 
@@ -1749,7 +1756,22 @@
 	};
 	const focusName = _e => `${_e.tagName}/${_e.tagName === `BUTTON` || _e.tagName === `DIV` ? _e.textContent : ``}`;
 
+	/**
+	 * 横の欄を、いまの操作が済んでから作り直す。入力欄の確定（change）は、次のボタンを押し始めた途中で来るので、
+	 * その場で作り直すと、押しているボタンが消えて、押したことにならない（Tab で次へ移る途中も同じ）
+	 */
+	const flushPanel = () => {
+		if (ui.renderSoon && !ui.pressing) {
+			renderPanel();
+		}
+	};
+	const renderPanelSoon = () => {
+		ui.renderSoon = true;
+		setTimeout(flushPanel, 0);
+	};
+
 	const renderPanel = () => {
+		ui.renderSoon = false;
 		const p = ui.panel;
 		// 区間が空なのは、推定が済むまで（開いてすぐ）
 		if (p === null || ui.segs.length === 0) {
@@ -1766,6 +1788,9 @@
 		const unsaved = ui.manual && ui.saveFailed;
 		p.appendChild(el(`div`, { fontSize: `12px`, color: unsaved ? `#ff7a7a` : (ui.manual ? `#ffc14d` : `#9aa3b5`) },
 			ui.manual ? tx(unsaved ? `unsaved` : `manual`) : (ui.autoOk ? tx(`auto`) : tx(`fewNotes`))));
+		if (!ui.manual && ui.saveFailed) {
+			p.appendChild(el(`div`, { fontSize: `12px`, color: `#ff7a7a` }, tx(`stillSaved`)));
+		}
 		if (!ui.manual && ui.autoFrom !== null) {
 			let name = ``;
 			try {
@@ -1809,7 +1834,7 @@
 		bpmIn.addEventListener(`change`, () => {
 			const v = Number(bpmIn.value);
 			if (v >= 10 && v <= 2000) {
-				setSel(() => ({ bpm: v }));
+				setSel(() => ({ bpm: v }), true);
 			}
 		});
 		p.appendChild(row(`${tx(`bpm`)}`, bpmIn));
@@ -1835,7 +1860,7 @@
 			o.selected = b === s.beats;
 			meter.appendChild(o);
 		}
-		meter.addEventListener(`change`, () => setSel(() => ({ beats: Number(meter.value) })));
+		meter.addEventListener(`change`, () => setSel(() => ({ beats: Number(meter.value) }), true));
 		p.appendChild(row(`${tx(`meter`)}`, meter));
 		p.appendChild(row(button(tx(`refit`), refitSel, tx(`refitNote`)), button(tx(`reestimate`), reestimateSel),
 			ui.sel > 0 ? button(tx(`remove`), removeSel) : null));
@@ -1893,7 +1918,7 @@
 			scrollToTime(c);
 		})));
 		p.appendChild(row(`${tx(`zoom`)}`, button(`−`, () => setZoom(ui.zoom / 1.25)), button(`＋`, () => setZoom(ui.zoom * 1.25))));
-		if (ui.manual) {
+		if (ui.manual || ui.saveFailed) {
 			p.appendChild(row(button(tx(`reset`), resetToAuto, tx(`resetNote`))));
 		}
 		p.appendChild(el(`div`, { fontSize: `11px`, color: `#7d879d`, marginTop: `10px` }, tx(`keysHelp`)));
@@ -1917,6 +1942,7 @@
 		window.removeEventListener(`keydown`, ui.onKey, true);
 		window.removeEventListener(`keyup`, ui.onKeyUp, true);
 		window.removeEventListener(`resize`, ui.onResize);
+		[`pointerup`, `pointercancel`, `blur`].forEach(type => window.removeEventListener(type, ui.onRelease, true));
 		if (ui.raf !== 0) {
 			cancelAnimationFrame(ui.raf);
 			ui.raf = 0;
@@ -2076,6 +2102,21 @@
 		});
 		ui.onResize = () => layout();
 		window.addEventListener(`resize`, ui.onResize);
+		// 横の欄を押している間は、作り直しを待つ
+		ui.pressing = false;
+		ui.renderSoon = false;
+		panel.addEventListener(`pointerdown`, () => {
+			ui.pressing = true;
+		}, true);
+		ui.onRelease = ev => {
+			// 欄の中の部品の blur も届く（入力欄からボタンへ移るとき）。離したのは、ウィンドウの外へ移ったときだけ
+			if (ev.type === `blur` && ev.target !== window) {
+				return;
+			}
+			ui.pressing = false;
+			setTimeout(flushPanel, 0);
+		};
+		[`pointerup`, `pointercancel`, `blur`].forEach(type => window.addEventListener(type, ui.onRelease, true));
 
 		// 推定は少し重いので、画面を出してから
 		setTimeout(() => {
