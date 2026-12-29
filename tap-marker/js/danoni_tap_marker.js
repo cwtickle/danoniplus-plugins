@@ -254,7 +254,12 @@
     /* ---------------- 入力を聞く（見るだけ。止めない） ---------------- */
 
     const LISTEN = { capture: true, passive: true };
-    const wantsPointer = _ev => _ev.pointerType === `touch` || _ev.pointerType === `pen`
+    /**
+     * ペンが画面に触れているか。浮かせたままサイドボタンを押しても「押した」合図は来るし、押したまま浮かせると「離した」合図は来ない。
+     * 触れている印は、ペン先（1）か消しゴム（32）のボタン。機種によってはサイドボタンの印だけになるので、筆圧も見る
+     */
+    const penTouches = _ev => (_ev.buttons & (1 | 32)) !== 0 || (_ev.buttons !== 0 && _ev.pressure > 0);
+    const wantsPointer = _ev => _ev.pointerType === `touch` || (_ev.pointerType === `pen` && penTouches(_ev))
         || (_ev.pointerType === `mouse` && def.values.mouse === true && _ev.button === 0);
 
     // ポインターのイベントで追う（このファイルを読めるブラウザには、どれにもある）
@@ -274,6 +279,15 @@
             // 逆に、ほかのボタンを押したまま左を押したときは、「押した」合図が来ない（動いた合図で届く）
             if (ev.pointerType === `mouse` && def.values.mouse === true && !markers.has(id)) {
                 down(id, ev.clientX, ev.clientY, ev.pointerType, ev.isPrimary === true);
+                return;
+            }
+            if (ev.pointerType === `pen` && penTouches(ev) !== markers.has(id)) {
+                // サイドボタンを押したまま、触れた・離れた（合図が来ないので、動いた合図で合わせる）
+                if (markers.has(id)) {
+                    up(id);
+                } else {
+                    down(id, ev.clientX, ev.clientY, ev.pointerType, ev.isPrimary === true);
+                }
                 return;
             }
             move(id, ev.clientX, ev.clientY);
