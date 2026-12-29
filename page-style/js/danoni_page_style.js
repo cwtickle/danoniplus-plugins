@@ -250,7 +250,7 @@
 		const natural = r.left - (Number.isFinite(curLeft) ? curLeft : 0) * k;
 		// ページの左端からの位置で比べる（横にスクロールしていても、スクロールしていないときの中央に置く）
 		const target = Math.max(0, (root.clientWidth - r.width) / 2);
-		let s = target - (natural + window.scrollX);
+		const want = (target - (natural + window.scrollX)) / k;
 		// はみ出しを隠す要素（body と html は除く）の中では、その内側に収まる範囲でだけ動かす
 		let lo = -Infinity;
 		let hi = Infinity;
@@ -264,11 +264,28 @@
 			lo = Math.max(lo, inner - natural);
 			hi = Math.min(hi, inner + p.clientWidth * pk - r.width - natural);
 		}
-		if (lo > hi) {
+		// 範囲も left の長さ（倍率で割った値）に直してから収める。画面での長さのまま収めて、あとで割って丸めると、端が少しはみ出す。
+		// 誤差のぶん（画面の 0.04px。ブラウザは 1/64〜1/60 px 刻みで返す）は、いまの量で足りているかを見るときに広げる
+		const wide = [(lo - 0.04) / k, (hi + 0.04) / k];
+		if (wide[0] > wide[1]) {
 			return 0;
 		}
-		s = Math.round(Math.min(Math.floor(hi), Math.max(Math.ceil(lo), s)) / k);
-		return Math.abs(s) < 1 ? 0 : s;
+		const inWide = v => v >= wide[0] && v <= wide[1];
+		// 整数の量を、誤差を入れない範囲から先に選ぶ
+		for (const [min, max] of [[lo / k, hi / k], wide]) {
+			const [from, to] = [Math.ceil(min), Math.floor(max)];
+			if (from <= to) {
+				// いまの量で足りていれば変えない（ちょうど境目のとき、誤差で、となりの量との間を行き来しないように）
+				const best = Math.min(max, Math.max(min, want));
+				if (Number.isInteger(shift) && inWide(shift) && Math.abs(best - shift) <= (best === want ? 0.55 : 1.1)) {
+					return shift;
+				}
+				// || 0 は、-0 を 0 にするため
+				return Math.min(to, Math.max(from, Math.round(want))) || 0;
+			}
+		}
+		// 幅がほとんど同じで、範囲に整数が無い: 動かさずに済むか、いまの量で収まっていれば、そのまま
+		return [0, shift].find(inWide) ?? Math.round((lo + hi) / k * 32) / 64;
 	};
 
 	const updateCenter = () => {
