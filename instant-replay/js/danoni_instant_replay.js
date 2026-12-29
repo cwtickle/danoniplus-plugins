@@ -1203,6 +1203,20 @@
         });
     };
 
+    /**
+     * 押下の状態（本体がフリーズを離したかを見る keyHitFlg）を、再生の予定どおりにそろえる（フレームごと）
+     * 本体はフレームの頭で、キーの状態から全部のレーンの分を読み直す。キーが全部同じレーンどうしだと（タッチで遊べば
+     * 別々に離せる）、片方を押し続けている間、離したはずのもう片方も押していることになるため、レーンごとに決め直す
+     */
+    const syncHitFlags = _frame => {
+        const tapped = rp.state.tapRelease.get(_frame + 1);
+        g_workObj.keyHitFlg?.forEach((flg, j) => {
+            if (Array.isArray(flg)) {
+                flg.fill(rp.state.held.has(j) || tapped?.has(j) === true);
+            }
+        });
+    };
+
     const feedFrame = _frame => {
         const { acts, ends, ups, reholds, filters } = rp.schedule;
         const state = rp.state;
@@ -1585,11 +1599,13 @@
         keepHeld();
         const frame = g_scoreObj.baseFrame;
         if (frame === rp.state.lastFrame) {
+            syncHitFlags(frame);
             return;
         }
         rp.state.lastFrame = frame;
         applySpeed(frame);
         feedFrame(frame);
+        syncHitFlags(frame);
     });
 
     pushHook(`result`, () => {
