@@ -1167,7 +1167,11 @@
     const keepHeld = () => {
         rp.state.held.forEach(_j => {
             const code = codeOf(_j);
-            if (code !== undefined && g_inputKeyBuffer[code] !== true) {
+            // 同じキーを割り当てたレーンが 2 つ押されていると、1 つ目を押し直した時点でキーは「押している」に戻る。
+            // 2 つ目の押下状態（keyHitFlg）も合わせるため、レーンごとの控えも見る
+            const flg = g_workObj.keyHitFlg?.[_j];
+            const released = Array.isArray(flg) && !flg.includes(true);
+            if (code !== undefined && (g_inputKeyBuffer[code] !== true || released)) {
                 setLane(_j, true);
             }
         });
@@ -1385,6 +1389,12 @@
                         stopToTitle();
                     } else if (typeof executeRetry === `function`) {
                         executeRetry(`Retry`);
+                    } else {
+                        // Ver 50 より前の本体には executeRetry が無い。本体のキーの処理と同じことをする
+                        g_audio.pause();
+                        clearTimeout(g_timeoutEvtId);
+                        clearWindow();
+                        musicAfterLoaded();
                     }
                 } else if (setCode === g_kCdN[g_headerObj.keyTitleBack]) {
                     stopToTitle();
