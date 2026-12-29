@@ -463,8 +463,26 @@
         return row;
     };
 
+    /** 前に置いたボタンと、ゲージ推移のボタンに足した受け口を片付ける（設定を変えて描き直すたびに、古い受け口が残らないように） */
+    let cleanResult = null;
+    const removeButton = () => {
+        const old = document.getElementById(BTN_ID);
+        if (old === null) {
+            return;
+        }
+        try {
+            // 本体が控えている受け口も外す（控えの無い古い本体では、要素と一緒に消える）
+            g_handler.removeByContainer(old);
+        } catch {
+            // 控えの無い本体
+        }
+        old.remove();
+    };
+
     /** リザルト画面にボタンとグラフの窓を足す */
     const drawResult = () => {
+        cleanResult?.();
+        cleanResult = null;
         if (typeof g_currentPage !== `undefined` && g_currentPage !== `result`) {
             return;
         }
@@ -475,7 +493,7 @@
         // いまのリザルトで開いていた窓を置き直す（設定を変えたとき）なら、開いたままにする
         const oldWin = document.getElementById(WIN_ID);
         const wasOpen = oldWin !== null && oldWin.style.visibility === `visible`;
-        document.getElementById(BTN_ID)?.remove();
+        removeButton();
         oldWin?.remove();
         toggleGraph = null;
         if (wasOpen) {
@@ -572,6 +590,10 @@
         };
         gaugeBtn?.addEventListener(`click`, onGauge);
         gaugeBtn?.addEventListener(`contextmenu`, onGauge);
+        cleanResult = () => {
+            gaugeBtn?.removeEventListener(`click`, onGauge);
+            gaugeBtn?.removeEventListener(`contextmenu`, onGauge);
+        };
         closeOnOther = () => {
             if (open) {
                 open = false;
