@@ -150,7 +150,10 @@
     };
 
     /* ---- フレームより細かいずれ（入力の時刻から） ---- */
-    const timing = { last: null, anchors: [], base: null, count: 0 };
+    const timing = { last: null, anchors: [], base: null, count: 0, jump: 0 };
+    /** フレームの時刻がこれより大きく（ミリ秒）飛んだまま、この数だけ続いたら、基準を取り直す（一時停止から戻ったとき） */
+    const JUMP_MS = 100;
+    const JUMP_FRAMES = 10;
     [`keydown`, `pointerdown`, `touchstart`, `mousedown`].forEach(type =>
         window.addEventListener(type, ev => {
             if (type === `keydown` && ev.repeat) {
@@ -181,7 +184,12 @@
         if (last === null || performance.now() - last > 50) {
             return null;
         }
-        timing.last = null;
+        // 1 回の入力で 2 つ以上のレーンが判定されることがある（同じキーを割り当てたレーン）ので、その入力の処理が済んでから捨てる
+        setTimeout(() => {
+            if (timing.last === last) {
+                timing.last = null;
+            }
+        }, 0);
         const base = baseTime();
         const frame = Number(g_scoreObj.baseFrame);
         if (base === null || !Number.isFinite(frame)) {
@@ -244,6 +252,7 @@
         timing.base = null;
         timing.last = null;
         timing.count = 0;
+        timing.jump = 0;
     });
 
     pushHook(`mainEnterFrame`, () => {
@@ -251,7 +260,16 @@
         if (data === null || !Number.isFinite(frame)) {
             return;
         }
-        timing.anchors.push(performance.now() - frame * data.frameMs);
+        const anchor = performance.now() - frame * data.frameMs;
+        // 一時停止から戻ると、止まっていた時間だけ基準がずれる。一瞬のひっかかり（すぐ元に戻る）では取り直さない
+        const base = baseTime();
+        timing.jump = base !== null && Math.abs(anchor - base) > JUMP_MS ? timing.jump + 1 : 0;
+        if (timing.jump >= JUMP_FRAMES) {
+            timing.anchors = timing.anchors.slice(1 - JUMP_FRAMES);
+            timing.base = null;
+            timing.jump = 0;
+        }
+        timing.anchors.push(anchor);
         if (timing.anchors.length > 120) {
             timing.anchors.shift();
         }
@@ -448,6 +466,20 @@
         }
     });
 
+    /** 見逃し・フリーズの数（本体のリザルトの値） */
+    const missCounts = () => {
+        const parts = [];
+        try {
+            parts.push(`${tx(T.miss)} ${g_resultObj.uwan | 0}`);
+            if ((g_resultObj.kita | 0) + (g_resultObj.iknai | 0) > 0) {
+                parts.push(`${tx(T.frzOk)} ${g_resultObj.kita | 0}`, `${tx(T.frzNg)} ${g_resultObj.iknai | 0}`);
+            }
+        } catch {
+            // 数が読めなければ出さない
+        }
+        return parts;
+    };
+
     /** 窓の中身を作る */
     const buildWindow = _win => {
         const s = summarize();
@@ -468,6 +500,8 @@
         winDiv.append(box({ left: `${pad}px`, top: `3px`, ...text }, tx(T.title)));
         if (s === null) {
             winDiv.append(box({ left: `0px`, top: `${_win.h / 2 - 8}px`, width: `${_win.w}px`, textAlign: `center`, ...text, color: `#9aa0b8` }, tx(T.none)));
+            // グラフにする判定が無くても（全部見逃したときなど）、見逃しとフリーズの数は出す
+            winDiv.append(box({ left: `0px`, top: `${_win.h / 2 + 12}px`, width: `${_win.w}px`, textAlign: `center`, ...text, color: `#9aa0b8` }, missCounts().join(`   ·   `)));
             return winDiv;
         }
         const st = s.stats;
@@ -510,15 +544,7 @@
             `${tx(T.avg)} ${signed(st.avg, 2)}f（${signed(st.avg * fm, 1)}ms${lean}）`,
             `${tx(T.spread)} ±${st.sd.toFixed(2)}f`,
         ];
-        const line2 = [];
-        try {
-            line2.push(`${tx(T.miss)} ${g_resultObj.uwan | 0}`);
-            if ((g_resultObj.kita | 0) + (g_resultObj.iknai | 0) > 0) {
-                line2.push(`${tx(T.frzOk)} ${g_resultObj.kita | 0}`, `${tx(T.frzNg)} ${g_resultObj.iknai | 0}`);
-            }
-        } catch {
-            // 数が読めなければ出さない
-        }
+        const line2 = missCounts();
         if (s.fine) {
             line2.push(`${tx(T.estimated)} ${st.measured}/${st.count}`);
         }
