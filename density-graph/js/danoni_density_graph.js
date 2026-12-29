@@ -217,8 +217,13 @@
                 g_density.notes = null;
                 return;
             }
-            const first = Math.min(...frames);
-            const last = Math.max(...frames);
+            // Math.min(...frames) は、ノートがとても多いと（10 万ほど）引数の上限を超えて落ちる
+            let first = Infinity;
+            let last = -Infinity;
+            frames.forEach(frame => {
+                first = Math.min(first, frame);
+                last = Math.max(last, frame);
+            });
             const span = Math.max(0.001, (last - first + 1) / SECTIONS);
             const notes = new Array(SECTIONS).fill(0);
             frames.forEach(frame => notes[sectionOf(frame, first, span)]++);
@@ -503,6 +508,10 @@
             if (rw !== null && !gaugeIsOpen) {
                 rw.style.opacity = `1`;
             }
+        }
+        // 前の版（danoni_judgdist.js）があとから読み込まれていたら、ここで任せる（読み込みの順によらず、描くのは片方だけ）
+        if (window.g_judgDistObj !== undefined) {
+            return;
         }
         if (g_density.notes === null || !(Math.max(...g_density.notes) > 0)) {
             return;
