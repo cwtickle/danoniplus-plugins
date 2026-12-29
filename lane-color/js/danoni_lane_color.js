@@ -236,6 +236,7 @@
 				[
 					k => (h.setShadowColor?.[k] || ``) === (w.arrowShadowColors?.[_j] || ``),
 					...FRZ_COLORS.map((name, i) => k => (h.frzColor?.[k]?.[i] || ``) === (w[`frz${name}Colors`]?.[_j] || ``)),
+					...[`Normal`, `Hit`].map((name, i) => k => (h.frzShadowColor?.[k]?.[i] || ``) === (w[`frz${name}ShadowColors`]?.[_j] || ``)),
 				].forEach(match => {
 					const rest = list.filter(match);
 					// 1 つも合わないもの（その色を持たない本体など）は、見分けに使わない
@@ -349,14 +350,25 @@
 		const posList = g_keyObj[`pos${keyCtrlPtn()}`];
 		const divideCnt = Number(g_keyObj[`div${keyCtrlPtn()}`]) - 1;
 		const rowOf = _j => (Array.isArray(posList) && Number.isFinite(divideCnt) && Number(posList[_j]) > divideCnt ? 1 : 0);
+		// Swapping は位置だけを入れ替え、Flat では上下の段をまたぐことがある。間隔は入れ替える前の位置（stepX_df）で測り、
+		// レーンの段は、入れ替えた先の位置の段にする
+		const orgX = Array.isArray(g_workObj.stepX_df) && g_workObj.stepX_df.length === stepX.length ? g_workObj.stepX_df : stepX;
+		const rowAt = (_x, _j) => {
+			const own = rowOf(_j);
+			const rows = orgX.flatMap((v, k) => (Math.abs(v - _x) < 0.01 ? [rowOf(k)] : []));
+			return rows.length === 0 || rows.includes(own) ? own : rows[0];
+		};
 		const byLayer = new Map();
 		const xsByRow = new Map();
-		stepX.forEach((x, j) => {
-			const layer = Number(dividePos[j]) || 0;
-			const row = rowOf(j);
+		orgX.forEach((x, j) => {
 			if (Number.isFinite(x)) {
+				const row = rowOf(j);
 				(xsByRow.get(row) ?? xsByRow.set(row, []).get(row)).push(x);
 			}
+		});
+		stepX.forEach((x, j) => {
+			const layer = Number(dividePos[j]) || 0;
+			const row = rowAt(x, j);
 			if (v.dir !== `all` && dirOf(j, dividePos) !== v.dir) {
 				return;
 			}
