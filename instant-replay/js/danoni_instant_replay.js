@@ -851,7 +851,15 @@
                 const moves = _rec.holds.filter(h => h[1] === lane && h[0] >= from && h[0] <= frame);
                 const lastMove = moves[moves.length - 1];
                 if (lastMove !== undefined && lastMove[2] === 0) {
-                    e[1] = lastMove[0] + attempt + 1;
+                    // 本体は、離していたフレームの数を、押し直しても 0 に戻さずに足していく。向こうは 1 回だけ離すので、
+                    // 前に離していたぶんだけ早く離させて、同じフレームで失敗にする
+                    let before = 0;
+                    for (let i = 0; i + 1 < moves.length; i++) {
+                        if (moves[i][2] === 0 && moves[i + 1][2] === 1) {
+                            before += moves[i + 1][0] - moves[i][0];
+                        }
+                    }
+                    e[1] = lastMove[0] - before + attempt + 1;
                 }
                 hitAt.delete(lane);
             }
@@ -1116,7 +1124,25 @@
         return { acts, ends, ups, reholds, filters };
     };
 
-    const codeOf = _j => g_workObj.keyCtrlN?.[_j]?.[0];
+    /**
+     * 再生で、そのレーンを押したことにするのに使うキー
+     * ほかのレーンにも割り当ててあるキーを使うと、そちらを押し続けている間、離したはずのこのレーンも押されていることになる。
+     * このレーンだけのキーがあればそれを、無ければ 1 つ目を使う（どれも共有なら、元のプレイでも一緒に押されている）
+     */
+    const laneCodes = { from: null, codes: [] };
+    const codeOf = _j => {
+        const lanes = g_workObj.keyCtrlN;
+        if (!Array.isArray(lanes)) {
+            return undefined;
+        }
+        if (laneCodes.from !== lanes) {
+            laneCodes.from = lanes;
+            laneCodes.codes = lanes.map((keys, j) => (Array.isArray(keys)
+                ? keys.find(key => key !== undefined && lanes.every((other, i) => i === j || !Array.isArray(other) || !other.includes(key))) ?? keys[0]
+                : undefined));
+        }
+        return laneCodes.codes[_j];
+    };
 
     /**
      * レーンのキーを押した・離したことにする
